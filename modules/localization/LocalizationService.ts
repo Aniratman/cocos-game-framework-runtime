@@ -11,7 +11,7 @@ import type { MessageParameters } from './MessageFormatter';
 type LocaleListener = (locale: string) => void;
 
 export class LocalizationService {
-    private readonly registry: LocaleRegistry;
+    private registry: LocaleRegistry;
     private readonly formatter = new MessageFormatter();
     private readonly listeners = new Set<LocaleListener>();
     private currentLocale: string;
@@ -23,6 +23,17 @@ export class LocalizationService {
 
     public get locale(): string {
         return this.currentLocale;
+    }
+
+    public configure(options: LocaleRegistryOptions): void {
+        const previousLocale = this.currentLocale;
+        this.registry = new LocaleRegistry(options);
+        this.currentLocale = this.registry.defaultLocale;
+        if (this.currentLocale !== previousLocale) {
+            for (const listener of this.listeners) {
+                listener(this.currentLocale);
+            }
+        }
     }
 
     public setLocale(locale: string): OperationResult<void> {
@@ -39,15 +50,28 @@ export class LocalizationService {
     }
 
     public translate(key: string, parameters: MessageParameters = {}): string {
+        const template = this.findTemplate(key);
+        return template === undefined ? `[[${key}]]` : this.formatter.format(template, parameters);
+    }
+
+    public translateRequired(key: string, parameters: MessageParameters = {}): string {
+        const template = this.findTemplate(key);
+        if (template === undefined) {
+            throw new DomainError(`Missing localization: ${key}`, 'missing-localization');
+        }
+        return this.formatter.format(template, parameters);
+    }
+
+    private findTemplate(key: string): string | undefined {
         for (const locale of this.registry.getFallbackChain(this.currentLocale)) {
             const messages = this.registry.getMessages(locale);
             const template = messages[key];
             if (template !== undefined) {
-                return this.formatter.format(template, parameters);
+                return template;
             }
         }
 
-        return `[[${key}]]`;
+        return undefined;
     }
 
     public observe(listener: LocaleListener): Disposable {
