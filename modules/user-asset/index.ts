@@ -1,8 +1,12 @@
 import type { AssetContainerService } from './AssetContainerService';
+import type { UserAssetPersistence } from './UserAssetModule';
 import { UserAssetModule } from './UserAssetModule';
 
-export function installUserAsset(containers: AssetContainerService): UserAssetModule {
-    return new UserAssetModule(containers);
+export function installUserAsset(
+    containers: AssetContainerService,
+    persistence?: UserAssetPersistence,
+): UserAssetModule {
+    return new UserAssetModule(containers, persistence);
 }
 
 export { AssetCodeCodec } from './AssetCodeCodec';
@@ -16,6 +20,7 @@ export { AssetQueryService } from './AssetQueryService';
 export { AssetSaveCodec } from './AssetSaveCodec';
 export { AssetTransaction } from './AssetTransaction';
 export { UserAssetModule } from './UserAssetModule';
+export type { UserAssetPersistence } from './UserAssetModule';
 export type { AssetCode, AssetCodeParts } from './AssetCode';
 export type { AssetCodeLayoutDefinition } from './AssetCodeLayout';
 export type { AssetDefinition } from './AssetDefinitionRegistry';

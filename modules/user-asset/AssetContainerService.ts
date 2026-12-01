@@ -119,8 +119,71 @@ export class AssetContainerService {
                     amount,
                 })),
             })),
-            instances: [],
+            instances: this.instances.entries().map((instance) => ({
+                instanceId: instance.instanceId,
+                code: instance.assetCode,
+                state: instance.state,
+            })),
         };
+    }
+
+    public restoreSnapshot(snapshot: UserAssetSnapshot): OperationResult<void> {
+        const containers = new Map<string, AssetContainer>();
+        for (const entry of snapshot.containers) {
+            let policy: AssetContainerPolicy;
+            try {
+                policy = this.policies.get(entry.key);
+            } catch (error: unknown) {
+                if (error instanceof DomainError) {
+                    return fail(error);
+                }
+                throw error;
+            }
+
+            const container = new AssetContainer(entry.key);
+            for (const balance of entry.balances) {
+                const definition = this.definitions.getByCode(balance.code);
+                if (
+                    definition === undefined ||
+                    !Number.isInteger(balance.amount) ||
+                    balance.amount <= 0
+                ) {
+                    return fail(
+                        new DomainError('Invalid asset container balance', 'invalid-asset-save'),
+                    );
+                }
+                container.set(balance.code, balance.amount);
+            }
+            if (container.kindCount > policy.capacity) {
+                return fail(
+                    new DomainError('Asset container capacity exceeded', 'asset-container-full'),
+                );
+            }
+            containers.set(entry.key, container);
+        }
+
+        for (const instance of snapshot.instances) {
+            if (this.definitions.getByCode(instance.code) === undefined) {
+                return fail(new DomainError('Unknown asset instance code', 'invalid-asset-save'));
+            }
+        }
+        const restoredInstances = this.instances.restore(
+            snapshot.instances.map((instance) => ({
+                instanceId: instance.instanceId,
+                assetCode: instance.code,
+                state: instance.state,
+            })),
+        );
+        if (!restoredInstances.ok) {
+            return restoredInstances;
+        }
+
+        this.containers.clear();
+        this.splitBalances.clear();
+        for (const [key, container] of containers) {
+            this.containers.set(key, container);
+        }
+        return succeed(undefined);
     }
 
     public getInstanceRepository(): AssetInstanceRepository {

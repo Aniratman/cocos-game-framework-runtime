@@ -1,4 +1,6 @@
 import { DomainError } from '../../kernel/contracts/DomainError';
+import { fail, succeed } from '../../kernel/contracts/OperationResult';
+import type { OperationResult } from '../../kernel/contracts/OperationResult';
 
 import type { AssetCode } from './AssetCode';
 import type { AssetInstance, AssetInstanceId } from './AssetInstance';
@@ -48,5 +50,31 @@ export class AssetInstanceRepository {
 
     public entries(): readonly AssetInstance[] {
         return Array.from(this.instances.values());
+    }
+
+    public restore(instances: readonly AssetInstance[]): OperationResult<void> {
+        const restored = new Map<AssetInstanceId, AssetInstance>();
+        for (const instance of instances) {
+            if (
+                !Number.isInteger(instance.instanceId) ||
+                instance.instanceId < 1 ||
+                restored.has(instance.instanceId)
+            ) {
+                return fail(new DomainError('Invalid asset instance id', 'invalid-asset-instance'));
+            }
+            if (instance.state === null || typeof instance.state !== 'object') {
+                return fail(
+                    new DomainError('Invalid asset instance state', 'invalid-asset-instance-state'),
+                );
+            }
+            restored.set(instance.instanceId, instance);
+        }
+
+        this.instances.clear();
+        this.nextId = 1;
+        for (const instance of restored.values()) {
+            this.add(instance);
+        }
+        return succeed(undefined);
     }
 }
