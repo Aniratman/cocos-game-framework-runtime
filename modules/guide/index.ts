@@ -1,5 +1,5 @@
 import { GuideModule } from './GuideModule';
-import type { GuideService } from './GuideService';
+import { GuideService } from './GuideService';
 
 export function installGuide(service: GuideService): GuideModule {
     return new GuideModule(service);

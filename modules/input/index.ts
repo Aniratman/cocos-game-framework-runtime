@@ -1,5 +1,5 @@
 import { InputModule } from './InputModule';
-import type { InputService } from './InputService';
+import { InputService } from './InputService';
 
 export function installInput(service: InputService): InputModule {
     return new InputModule(service);

@@ -1,5 +1,5 @@
 import { LocalizationModule } from './LocalizationModule';
-import type { LocalizationService } from './LocalizationService';
+import { LocalizationService } from './LocalizationService';
 
 export function installLocalization(service: LocalizationService): LocalizationModule {
     return new LocalizationModule(service);

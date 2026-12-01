@@ -1,5 +1,5 @@
 import { RedDotModule } from './RedDotModule';
-import type { RedDotService } from './RedDotService';
+import { RedDotService } from './RedDotService';
 
 export function installRedDot(service: RedDotService): RedDotModule {
     return new RedDotModule(service);

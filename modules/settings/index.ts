@@ -1,6 +1,6 @@
 export { SettingsModule } from './SettingsModule';
 import { SettingsModule } from './SettingsModule';
-import type { SettingsService } from './SettingsService';
+import { SettingsService } from './SettingsService';
 
 export function installSettings(service: SettingsService): SettingsModule {
     return new SettingsModule(service);

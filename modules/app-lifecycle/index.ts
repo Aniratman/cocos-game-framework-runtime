@@ -1,5 +1,5 @@
 import { AppLifecycleModule } from './AppLifecycleModule';
-import type { AppLifecycleService } from './AppLifecycleService';
+import { AppLifecycleService } from './AppLifecycleService';
 
 export function installAppLifecycle(service: AppLifecycleService): AppLifecycleModule {
     return new AppLifecycleModule(service);

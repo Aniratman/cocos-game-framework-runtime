@@ -1,6 +1,6 @@
-import type { LoadingService } from './LoadingService';
-import type { NavigationService } from './NavigationService';
-import type { NotificationService } from './NotificationService';
+import { LoadingService } from './LoadingService';
+import { NavigationService } from './NavigationService';
+import { NotificationService } from './NotificationService';
 import { UIFlowModule } from './UIFlowModule';
 
 export function installUiFlow(

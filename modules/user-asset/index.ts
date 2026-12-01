@@ -1,4 +1,4 @@
-import type { AssetContainerService } from './AssetContainerService';
+import { AssetContainerService } from './AssetContainerService';
 import type { UserAssetPersistence } from './UserAssetModule';
 import { UserAssetModule } from './UserAssetModule';
 

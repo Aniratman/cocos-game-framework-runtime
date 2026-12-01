@@ -1,4 +1,4 @@
-import type { RuleService } from './RuleService';
+import { RuleService } from './RuleService';
 import { RulesModule } from './RulesModule';
 
 export function installRules(service: RuleService): RulesModule {

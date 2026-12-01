@@ -1,5 +1,5 @@
 import { AudioModule } from './AudioModule';
-import type { AudioService } from './AudioService';
+import { AudioService } from './AudioService';
 
 export function installAudio(service: AudioService): AudioModule {
     return new AudioModule(service);

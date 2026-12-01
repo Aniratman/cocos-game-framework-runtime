@@ -1,5 +1,5 @@
 import { QuestModule } from './QuestModule';
-import type { QuestService } from './QuestService';
+import { QuestService } from './QuestService';
 
 export function installQuest(service: QuestService): QuestModule {
     return new QuestModule(service);
