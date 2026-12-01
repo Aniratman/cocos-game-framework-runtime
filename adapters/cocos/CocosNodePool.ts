@@ -1,3 +1,5 @@
+import { DomainError, PoolLedger } from '@framework/kernel';
+import type { PoolStats } from '@framework/kernel';
 import { instantiate, Node, NodePool, Prefab } from 'cc';
 
 /**
@@ -8,47 +10,96 @@ import { instantiate, Node, NodePool, Prefab } from 'cc';
  * 注意事项：放入池前会关闭节点并解除父节点，释放后不得继续持有该节点引用。
  */
 export class CocosNodePool {
-    private readonly pool = new NodePool();
+    private readonly pools = new Map<string, NodePool>();
+    private readonly activePoolKeys = new Map<Node, string>();
+    private readonly ledger: PoolLedger<Node>;
 
     public constructor(
         private readonly parent: Node,
         private readonly capacity: number,
-    ) {}
+    ) {
+        this.ledger = new PoolLedger(capacity);
+    }
 
-    public acquire(prefabOrFactory: Prefab | (() => Node)): Node {
-        let node = this.pool.get();
+    public acquire(prefabOrFactory: Prefab | (() => Node), key = 'default'): Node {
+        const pool = this.getPool(key);
+        let node = pool.get();
         if (node === null) {
+            if (!this.ledger.canCreate) {
+                throw new DomainError('Node pool capacity exhausted', 'pool-exhausted');
+            }
             node =
                 typeof prefabOrFactory === 'function'
                     ? prefabOrFactory()
                     : instantiate(prefabOrFactory);
+            this.ledger.recordCreated(node);
+        } else {
+            this.ledger.recordReused(node);
         }
 
+        this.activePoolKeys.set(node, key);
         node.active = true;
         this.parent.addChild(node);
         return node;
     }
 
     public release(node: Node): void {
+        const key = this.activePoolKeys.get(node);
+        if (key === undefined) {
+            throw new DomainError('Node does not belong to this pool', 'invalid-node-pool-release');
+        }
+        this.ledger.release(node);
+        this.activePoolKeys.delete(node);
         node.removeFromParent();
         node.active = false;
-        this.pool.put(node);
+        this.getPool(key).put(node);
     }
 
-    public prewarm(prefab: Prefab, count: number): void {
+    public prewarm(prefab: Prefab, count: number, key = 'default'): void {
         const target = Math.min(Math.max(0, count), this.capacity);
-        for (let index = this.pool.size(); index < target; index += 1) {
+        const pool = this.getPool(key);
+        for (let index = pool.size(); index < target; index += 1) {
+            if (this.ledger.created >= this.capacity) {
+                break;
+            }
+            this.ledger.recordPrewarm();
             const node = instantiate(prefab);
             node.active = false;
-            this.pool.put(node);
+            pool.put(node);
         }
     }
 
     public get available(): number {
-        return this.pool.size();
+        let available = 0;
+        for (const pool of this.pools.values()) {
+            available += pool.size();
+        }
+        return available;
+    }
+
+    public getStats(): PoolStats {
+        return this.ledger.getStats(this.available);
     }
 
     public clear(): void {
-        this.pool.clear();
+        for (const node of this.activePoolKeys.keys()) {
+            node.destroy();
+        }
+        this.activePoolKeys.clear();
+        for (const pool of this.pools.values()) {
+            pool.clear();
+        }
+        this.pools.clear();
+        this.ledger.clear();
+    }
+
+    private getPool(key: string): NodePool {
+        const existing = this.pools.get(key);
+        if (existing !== undefined) {
+            return existing;
+        }
+        const pool = new NodePool();
+        this.pools.set(key, pool);
+        return pool;
     }
 }

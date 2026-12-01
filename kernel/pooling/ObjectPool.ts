@@ -91,6 +91,7 @@ export class ObjectPool<T extends Poolable> {
             inactive: this.inactive.length,
             created: this.createdCount,
             reused: this.reusedCount,
+            capacity: this.maxSize,
         };
     }
 
