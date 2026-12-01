@@ -25,4 +25,18 @@ export class QuestRepository {
     public get(questId: string): QuestRuntimeState | undefined {
         return this.states.get(questId);
     }
+
+    public entries(): readonly [string, QuestRuntimeState][] {
+        return Array.from(this.states.entries());
+    }
+
+    public replace(stateByQuestId: ReadonlyMap<string, QuestRuntimeState>): void {
+        this.states.clear();
+        for (const [questId, state] of stateByQuestId) {
+            this.states.set(questId, {
+                state: state.state,
+                progress: new Map(state.progress),
+            });
+        }
+    }
 }

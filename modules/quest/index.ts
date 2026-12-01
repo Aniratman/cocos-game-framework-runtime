@@ -8,4 +8,5 @@ export function installQuest(service: QuestService): QuestModule {
 export { QuestModule } from './QuestModule';
 export { QuestService } from './QuestService';
 export { QuestState } from './QuestState';
-export type { QuestDefinition, QuestObjectiveDefinition } from './QuestService';
+export type { QuestPersistence } from './QuestPersistence';
+export type { QuestDefinition, QuestObjectiveDefinition, QuestSnapshot } from './QuestService';

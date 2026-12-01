@@ -22,7 +22,26 @@ export interface NotCondition {
     readonly condition: string;
 }
 
-export type ConditionDefinition = CompareCondition | AllCondition | AnyCondition | NotCondition;
+export interface EventCondition {
+    readonly type: 'event';
+    readonly event: string;
+    readonly count?: number;
+}
+
+export interface CollectionCondition {
+    readonly type: 'collection';
+    readonly provider: string;
+    readonly operator: ComparisonOperator;
+    readonly value: unknown;
+}
+
+export type ConditionDefinition =
+    | CompareCondition
+    | CollectionCondition
+    | AllCondition
+    | AnyCondition
+    | NotCondition
+    | EventCondition;
 
 export class ConditionRegistry {
     private readonly definitions = new Map<string, ConditionDefinition>();
@@ -48,5 +67,9 @@ export class ConditionRegistry {
         }
 
         return definition;
+    }
+
+    public all(): readonly [string, ConditionDefinition][] {
+        return Array.from(this.definitions.entries());
     }
 }

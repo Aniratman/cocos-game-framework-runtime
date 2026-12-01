@@ -41,6 +41,10 @@ export class RedDotGraph {
         return this.children.get(id) ?? [];
     }
 
+    public getParent(id: string): string | null {
+        return this.nodes.get(id)?.parentId ?? null;
+    }
+
     public all(): readonly RedDotDefinition[] {
         return Array.from(this.nodes.values());
     }

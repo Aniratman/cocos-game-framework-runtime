@@ -1,6 +1,11 @@
 import type { OperationResult } from '../../kernel/contracts/OperationResult';
 
+export interface SettingsSnapshot {
+    readonly version: number;
+    readonly values: Readonly<Record<string, unknown>>;
+}
+
 export interface SettingsPersistence {
-    load(): Promise<OperationResult<Readonly<Record<string, unknown>>>>;
-    save(values: Readonly<Record<string, unknown>>): Promise<OperationResult<void>>;
+    load(): Promise<OperationResult<SettingsSnapshot>>;
+    save(snapshot: SettingsSnapshot): Promise<OperationResult<void>>;
 }

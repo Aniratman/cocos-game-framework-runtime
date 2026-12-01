@@ -9,5 +9,10 @@ export function installSettings(service: SettingsService): SettingsModule {
 export { SettingsRegistry } from './SettingsRegistry';
 export { SettingsService } from './SettingsService';
 export { SettingToken } from './SettingsToken';
+export type {
+    SettingsChange,
+    SettingsInitializeOptions,
+    SettingsMigration,
+} from './SettingsService';
 export type { SettingTokenOptions } from './SettingsToken';
-export type { SettingsPersistence } from './SettingsPersistence';
+export type { SettingsPersistence, SettingsSnapshot } from './SettingsPersistence';

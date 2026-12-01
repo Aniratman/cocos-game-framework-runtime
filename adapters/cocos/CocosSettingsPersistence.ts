@@ -1,6 +1,6 @@
 import { DomainError, fail, succeed } from '@framework/kernel';
 import type { OperationResult, SaveStorage } from '@framework/kernel';
-import type { SettingsPersistence } from '@framework/settings';
+import type { SettingsPersistence, SettingsSnapshot } from '@framework/settings';
 
 export class CocosSettingsPersistence implements SettingsPersistence {
     public constructor(
@@ -8,11 +8,14 @@ export class CocosSettingsPersistence implements SettingsPersistence {
         private readonly key: string,
     ) {}
 
-    public async load(): Promise<OperationResult<Readonly<Record<string, unknown>>>> {
+    public async load(): Promise<OperationResult<SettingsSnapshot>> {
         try {
             const raw = await this.storage.read(this.key);
             if (raw === null) {
-                return succeed({});
+                return succeed({
+                    version: 1,
+                    values: {},
+                });
             }
 
             const parsed: unknown = JSON.parse(raw);
@@ -22,16 +25,26 @@ export class CocosSettingsPersistence implements SettingsPersistence {
                 );
             }
 
-            return succeed(parsed);
+            if (typeof parsed.version === 'number' && isRecord(parsed.values)) {
+                return succeed({
+                    version: parsed.version,
+                    values: parsed.values,
+                });
+            }
+
+            return succeed({
+                version: 0,
+                values: parsed,
+            });
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : 'Unknown settings error';
             return fail(new DomainError(message, 'settings-load-error'));
         }
     }
 
-    public async save(values: Readonly<Record<string, unknown>>): Promise<OperationResult<void>> {
+    public async save(snapshot: SettingsSnapshot): Promise<OperationResult<void>> {
         try {
-            await this.storage.write(this.key, JSON.stringify(values));
+            await this.storage.write(this.key, JSON.stringify(snapshot));
             return succeed(undefined);
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : 'Unknown settings error';
