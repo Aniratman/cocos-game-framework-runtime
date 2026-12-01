@@ -1,6 +1,4 @@
 node_modules/
-node_modules.meta
 coverage/
 dist/
 *.log
-package-lock.json.meta
