@@ -148,6 +148,12 @@ export class QuestService {
             return fail(new DomainError('Quest is not completed', 'quest-not-completed'));
         }
 
+        if (this.rewards === undefined && (definition.rewards?.length ?? 0) > 0) {
+            return fail(
+                new DomainError('Quest reward service is unavailable', 'missing-reward-service'),
+            );
+        }
+
         if (this.rewards !== undefined && definition.rewards !== undefined) {
             const result = await this.rewards.grant({
                 idempotencyKey: `quest:${questId}`,
@@ -158,8 +164,10 @@ export class QuestService {
             }
         }
 
-        state.state = QuestState.Rewarded;
-        this.notifyChanged();
+        if (state.state === QuestState.Completed) {
+            state.state = QuestState.Rewarded;
+            this.notifyChanged();
+        }
         return succeed(undefined);
     }
 

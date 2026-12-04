@@ -1,0 +1,2 @@
+set -e
+git stripspace --strip-comments < "$1" | node .husky/verify-commit-message.mjs

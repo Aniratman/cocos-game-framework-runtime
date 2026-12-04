@@ -6,12 +6,18 @@ import type { OperationResult } from '../contracts/OperationResult';
 
 import type { ModuleDefinition, ModuleState } from './ModuleDefinition';
 
+type LifecycleAction = 'start' | 'stop' | 'dispose';
+
 export class ModuleRegistry {
     private readonly definitions = new Map<string, ModuleDefinition>();
     private readonly registrationOrder: string[] = [];
     private readonly modules = new Map<string, GameModule>();
     private readonly states = new Map<string, ModuleState>();
+    private readonly pendingDisposals = new Set<string>();
     private orderedIds: string[] = [];
+    private pendingAction:
+        | { readonly action: LifecycleAction; readonly result: Promise<OperationResult<void>> }
+        | undefined;
 
     public register(definition: ModuleDefinition): OperationResult<void> {
         const { id } = definition.manifest;
@@ -29,95 +35,96 @@ export class ModuleRegistry {
         return succeed(undefined);
     }
 
-    public async startAll(context: ModuleContext): Promise<OperationResult<void>> {
+    public startAll(context: ModuleContext): Promise<OperationResult<void>> {
+        return this.runLifecycle('start', () => this.startModules(context));
+    }
+
+    public stopAll(): Promise<OperationResult<void>> {
+        return this.runLifecycle('stop', () => this.stopModules(this.orderedIds));
+    }
+
+    public disposeAll(): Promise<OperationResult<void>> {
+        return this.runLifecycle('dispose', () => this.disposeModules(this.orderedIds, true));
+    }
+
+    public getState(id: string): ModuleState | null {
+        return this.states.get(id) ?? null;
+    }
+
+    private runLifecycle(
+        action: LifecycleAction,
+        run: () => Promise<OperationResult<void>>,
+    ): Promise<OperationResult<void>> {
+        const pending = this.pendingAction;
+        if (pending?.action === action) {
+            return pending.result;
+        }
+
+        const result = (pending?.result ?? Promise.resolve()).then(run, run);
+        this.pendingAction = { action, result };
+        const clearPending = (): void => {
+            if (this.pendingAction?.result === result) {
+                this.pendingAction = undefined;
+            }
+        };
+        void result.then(clearPending, clearPending);
+        return result;
+    }
+
+    private async startModules(context: ModuleContext): Promise<OperationResult<void>> {
         const orderResult = this.topologicalSort();
         if (isFailure(orderResult)) {
             return orderResult;
         }
 
         this.orderedIds = orderResult.value;
-        const installed: string[] = [];
+        if (this.pendingDisposals.size > 0) {
+            const pendingIds = this.orderedIds.filter((id) => this.pendingDisposals.has(id));
+            const cleanup = await this.disposeModules(pendingIds, true);
+            if (isFailure(cleanup)) {
+                return cleanup;
+            }
+        }
 
+        const rollbackIds = new Set<string>();
         try {
             for (const id of this.orderedIds) {
+                if (this.modules.has(id)) {
+                    continue;
+                }
                 const definition = this.requireDefinition(id);
                 const module = definition.create();
                 this.modules.set(id, module);
-                installed.push(id);
+                this.states.set(id, 'Created');
+                rollbackIds.add(id);
                 await module.install(context);
                 this.states.set(id, 'Installed');
             }
-
-            const started: string[] = [];
-            try {
-                for (const id of this.orderedIds) {
-                    const module = this.requireModule(id);
-                    await module.start();
-                    this.states.set(id, 'Started');
-                    started.push(id);
-                }
-            } catch (error: unknown) {
-                await this.stopAndDispose(started);
-                await this.disposeModules(installed);
-                return failureFrom(error, 'module-start-error');
-            }
-
-            return succeed(undefined);
         } catch (error: unknown) {
-            await this.disposeModules(installed);
+            await this.disposeModules(Array.from(rollbackIds), false);
             return failureFrom(error, 'module-install-error');
         }
-    }
 
-    public async stopAll(): Promise<OperationResult<void>> {
-        const reversed = [...this.orderedIds].reverse();
-
+        const started: string[] = [];
         try {
-            for (const id of reversed) {
-                if (this.states.get(id) !== 'Started') {
+            for (const id of this.orderedIds) {
+                if (this.states.get(id) === 'Started') {
                     continue;
                 }
-
-                await this.requireModule(id).stop();
-                this.states.set(id, 'Stopped');
+                rollbackIds.add(id);
+                await this.requireModule(id).start();
+                this.states.set(id, 'Started');
+                started.push(id);
             }
-
             return succeed(undefined);
         } catch (error: unknown) {
-            return failureFrom(error, 'module-stop-error');
+            await this.stopModules(started);
+            await this.disposeModules(
+                this.orderedIds.filter((id) => rollbackIds.has(id)),
+                false,
+            );
+            return failureFrom(error, 'module-start-error');
         }
-    }
-
-    public async disposeAll(): Promise<OperationResult<void>> {
-        const reversed = [...this.orderedIds].reverse();
-
-        try {
-            for (const id of reversed) {
-                const state = this.states.get(id);
-                const module = this.modules.get(id);
-                if (module === undefined || state === 'Disposed') {
-                    continue;
-                }
-
-                if (state === 'Started') {
-                    await module.stop();
-                    this.states.set(id, 'Stopped');
-                }
-
-                if (this.states.get(id) === 'Installed' || this.states.get(id) === 'Stopped') {
-                    await module.dispose();
-                    this.states.set(id, 'Disposed');
-                }
-            }
-
-            return succeed(undefined);
-        } catch (error: unknown) {
-            return failureFrom(error, 'module-dispose-error');
-        }
-    }
-
-    public getState(id: string): ModuleState | null {
-        return this.states.get(id) ?? null;
     }
 
     private topologicalSort(): OperationResult<string[]> {
@@ -177,31 +184,59 @@ export class ModuleRegistry {
         return module;
     }
 
-    private async stopAndDispose(ids: string[]): Promise<void> {
+    private async stopModules(ids: readonly string[]): Promise<OperationResult<void>> {
+        let result: OperationResult<void> = succeed(undefined);
         for (const id of [...ids].reverse()) {
             try {
-                await this.requireModule(id).stop();
-                this.states.set(id, 'Stopped');
-            } catch {
-                // 继续执行回滚，确保其他模块有机会释放。
+                await this.stopModule(id);
+            } catch (error: unknown) {
+                if (result.ok) {
+                    result = failureFrom(error, 'module-stop-error');
+                }
             }
+        }
+        return result;
+    }
+
+    private async stopModule(id: string): Promise<void> {
+        if (this.states.get(id) === 'Started') {
+            await this.requireModule(id).stop();
+            this.states.set(id, 'Stopped');
         }
     }
 
-    private async disposeModules(ids: string[]): Promise<void> {
+    private async disposeModules(
+        ids: readonly string[],
+        stopBeforeDispose: boolean,
+    ): Promise<OperationResult<void>> {
+        let result: OperationResult<void> = succeed(undefined);
         for (const id of [...ids].reverse()) {
-            try {
-                const module = this.requireModule(id);
-                const state = this.states.get(id);
-                if (state === 'Started') {
-                    await module.stop();
+            const module = this.modules.get(id);
+            if (module === undefined) {
+                continue;
+            }
+            if (stopBeforeDispose) {
+                try {
+                    await this.stopModule(id);
+                } catch (error: unknown) {
+                    if (result.ok) {
+                        result = failureFrom(error, 'module-dispose-error');
+                    }
                 }
+            }
+            try {
                 await module.dispose();
+                this.modules.delete(id);
+                this.pendingDisposals.delete(id);
                 this.states.set(id, 'Disposed');
-            } catch {
-                // 回滚阶段聚合优先级低于继续释放其他模块。
+            } catch (error: unknown) {
+                this.pendingDisposals.add(id);
+                if (result.ok) {
+                    result = failureFrom(error, 'module-dispose-error');
+                }
             }
         }
+        return result;
     }
 }
 

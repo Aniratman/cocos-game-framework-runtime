@@ -11,6 +11,10 @@ export class ModalStack {
         return this.entries.pop() ?? null;
     }
 
+    public has(key: string): boolean {
+        return this.entries.some((route) => route.key === key);
+    }
+
     public get top(): UiRoute | null {
         return this.entries[this.entries.length - 1] ?? null;
     }

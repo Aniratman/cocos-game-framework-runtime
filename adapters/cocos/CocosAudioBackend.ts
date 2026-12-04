@@ -4,8 +4,9 @@ import type { OperationResult } from '@framework/kernel';
 import { AudioClip, AudioSource, Node, resources } from 'cc';
 
 interface AudioSlot {
+    readonly node: Node;
     readonly source: AudioSource;
-    busy: boolean;
+    generation: symbol | null;
 }
 
 /**
@@ -17,6 +18,7 @@ interface AudioSlot {
 export class CocosAudioBackend implements AudioBackend {
     private readonly slots: AudioSlot[] = [];
     private readonly clipCache = new Map<string, AudioClip>();
+    private paused = false;
 
     public constructor(
         parent: Node,
@@ -27,53 +29,86 @@ export class CocosAudioBackend implements AudioBackend {
             const node = new Node(`AudioSource-${index}`);
             parent.addChild(node);
             const source = node.addComponent(AudioSource);
+            source.playOnAwake = false;
             this.slots.push({
+                node,
                 source,
-                busy: false,
+                generation: null,
             });
         }
     }
 
     public async play(cueId: string, volume: number): Promise<OperationResult<AudioPlayback>> {
-        const slot = this.slots.find((candidate) => !candidate.busy);
+        const slot = this.slots.find((candidate) => candidate.generation === null);
         if (slot === undefined) {
             return fail(
                 new DomainError(`No audio source available for ${cueId}`, 'audio-pool-full'),
             );
         }
 
+        const generation = Symbol();
+        slot.generation = generation;
         const clipResult = await this.loadClip(cueId);
         if (!clipResult.ok) {
+            slot.generation = null;
             return clipResult;
         }
 
-        slot.busy = true;
+        let resolveFinished: (() => void) | undefined;
+        const finished = new Promise<void>((resolve) => {
+            resolveFinished = resolve;
+        });
+        const finish = (stop: boolean): void => {
+            if (slot.generation !== generation) {
+                return;
+            }
+            slot.generation = null;
+            slot.node.off(AudioSource.EventType.ENDED, onEnded);
+            if (stop) {
+                slot.source.stop();
+            }
+            slot.source.clip = null;
+            resolveFinished?.();
+        };
+        const onEnded = (): void => finish(false);
+        slot.node.once(AudioSource.EventType.ENDED, onEnded);
         slot.source.clip = clipResult.value;
         slot.source.loop = false;
         slot.source.volume = volume;
-        slot.source.play();
+        if (!this.paused) {
+            slot.source.play();
+        }
 
         return succeed({
-            stop: () => {
-                slot.source.stop();
-                slot.source.clip = null;
-                slot.busy = false;
-            },
+            finished,
+            stop: () => finish(true),
             setVolume: (nextVolume: number) => {
-                slot.source.volume = Math.min(1, Math.max(0, nextVolume));
+                if (slot.generation === generation) {
+                    slot.source.volume = Math.min(1, Math.max(0, nextVolume));
+                }
             },
         });
     }
 
     public pauseAll(): void {
+        if (this.paused) {
+            return;
+        }
+        this.paused = true;
         for (const slot of this.slots) {
-            slot.source.pause();
+            if (slot.source.clip !== null) {
+                slot.source.pause();
+            }
         }
     }
 
     public resumeAll(): void {
+        if (!this.paused) {
+            return;
+        }
+        this.paused = false;
         for (const slot of this.slots) {
-            if (slot.busy) {
+            if (slot.source.clip !== null) {
                 slot.source.play();
             }
         }
@@ -86,23 +121,27 @@ export class CocosAudioBackend implements AudioBackend {
         }
 
         const path = `${this.resourceRoot}/${cueId}`;
-        return new Promise((resolve) => {
+        return new Promise<AudioClip>((resolve, reject) => {
             resources.load(path, AudioClip, (error, clip) => {
-                if (error !== null && error !== undefined) {
-                    resolve(
-                        fail(
-                            new DomainError(
-                                `Audio clip load failed: ${path}; ${error.message}`,
-                                'audio-clip-load-error',
-                            ),
-                        ),
-                    );
+                if (error) {
+                    reject(error);
                     return;
                 }
-
-                this.clipCache.set(cueId, clip);
-                resolve(succeed(clip));
+                resolve(clip);
             });
-        });
+        })
+            .then((clip) => {
+                this.clipCache.set(cueId, clip);
+                return succeed(clip);
+            })
+            .catch((error: unknown) => {
+                const message = error instanceof Error ? error.message : String(error);
+                return fail(
+                    new DomainError(
+                        `Audio clip load failed: ${path}; ${message}`,
+                        'audio-clip-load-error',
+                    ),
+                );
+            });
     }
 }

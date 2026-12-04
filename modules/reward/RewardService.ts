@@ -4,7 +4,7 @@ import type { OperationResult } from '../../kernel/contracts/OperationResult';
 import type { RewardGrant, RewardHandler } from './RewardHandler';
 import { RewardHandlerRegistry } from './RewardHandlerRegistry';
 import { RewardResolver } from './RewardResolver';
-import { RewardTransaction } from './RewardTransaction';
+import { RewardCleanupError, RewardTransaction } from './RewardTransaction';
 
 export interface RewardRequest {
     readonly idempotencyKey: string;
@@ -14,33 +14,43 @@ export interface RewardRequest {
 export class RewardService {
     private readonly handlers: RewardHandlerRegistry;
     private readonly resolver = new RewardResolver();
-    private readonly completed = new Map<string, OperationResult<void>>();
+    private readonly settled = new Map<string, OperationResult<void>>();
+    private readonly inFlight = new Map<string, Promise<OperationResult<void>>>();
 
     public constructor(handlers: readonly RewardHandler[]) {
         this.handlers = new RewardHandlerRegistry(handlers);
     }
 
     public async grant(request: RewardRequest): Promise<OperationResult<void>> {
-        if (request.idempotencyKey.trim().length === 0) {
+        const { idempotencyKey, rewards } = request;
+        if (idempotencyKey.trim().length === 0) {
             return {
                 ok: false,
                 error: new DomainError('奖励幂等键不能为空', 'invalid-reward-key'),
             };
         }
 
-        const previous = this.completed.get(request.idempotencyKey);
+        const previous = this.settled.get(idempotencyKey);
         if (previous !== undefined) {
             return previous;
         }
 
-        const transaction = new RewardTransaction(
-            this.resolver.resolve(request.rewards),
-            this.handlers,
-        );
-        const result = await transaction.commit();
-        if (result.ok) {
-            this.completed.set(request.idempotencyKey, result);
+        const pending = this.inFlight.get(idempotencyKey);
+        if (pending !== undefined) {
+            return pending;
         }
-        return result;
+
+        const transaction = new RewardTransaction(this.resolver.resolve(rewards), this.handlers);
+        const grant = Promise.resolve().then(() => transaction.commit());
+        this.inFlight.set(idempotencyKey, grant);
+        try {
+            const result = await grant;
+            if (result.ok || result.error instanceof RewardCleanupError) {
+                this.settled.set(idempotencyKey, result);
+            }
+            return result;
+        } finally {
+            this.inFlight.delete(idempotencyKey);
+        }
     }
 }

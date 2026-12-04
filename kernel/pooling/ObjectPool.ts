@@ -38,8 +38,10 @@ export class ObjectPool<T extends Poolable> {
             throw new DomainError('预热数量必须为非负整数', 'invalid-prewarm-count');
         }
 
-        const target = Math.min(this.createdCount + count, this.maxSize);
-        while (this.createdCount < target) {
+        const availableIdleSlots = this.maxIdle - this.inactive.length;
+        const availableCapacity = this.maxSize - this.createdCount;
+        const additions = Math.min(count, availableIdleSlots, availableCapacity);
+        for (let index = 0; index < additions; index += 1) {
             this.inactive.push(this.create());
         }
     }
@@ -48,8 +50,10 @@ export class ObjectPool<T extends Poolable> {
         const existing = this.inactive.pop();
         const object = existing ?? this.create();
 
-        if (object === undefined) {
-            throw new DomainError('对象池已耗尽', 'pool-exhausted');
+        try {
+            object.onSpawn();
+        } catch (error: unknown) {
+            this.discardAfterFailure(object, error);
         }
 
         if (existing !== undefined) {
@@ -57,7 +61,6 @@ export class ObjectPool<T extends Poolable> {
         }
 
         this.active.add(object);
-        object.onSpawn();
         return object;
     }
 
@@ -66,23 +69,35 @@ export class ObjectPool<T extends Poolable> {
             throw new DomainError('对象不在该池的活跃集合中', 'invalid-pool-release');
         }
 
-        object.onDespawn();
+        try {
+            object.onDespawn();
+        } catch (error: unknown) {
+            this.discardAfterFailure(object, error);
+        }
 
         if (this.inactive.length < this.maxIdle) {
             this.inactive.push(object);
         } else {
-            object.dispose();
-            this.createdCount -= 1;
+            this.discard(object);
         }
     }
 
     public clear(): void {
-        for (const object of this.inactive) {
-            object.dispose();
-            this.createdCount -= 1;
+        const failures: unknown[] = [];
+        for (const object of this.inactive.splice(0)) {
+            try {
+                this.discard(object);
+            } catch (error: unknown) {
+                failures.push(error);
+            }
         }
 
-        this.inactive.length = 0;
+        if (failures.length === 1) {
+            throw failures[0];
+        }
+        if (failures.length > 1) {
+            throw new AggregateError(failures, '清空对象池时销毁对象失败');
+        }
     }
 
     public getStats(): PoolStats {
@@ -93,6 +108,20 @@ export class ObjectPool<T extends Poolable> {
             reused: this.reusedCount,
             capacity: this.maxSize,
         };
+    }
+
+    private discard(object: T): void {
+        this.createdCount -= 1;
+        object.dispose();
+    }
+
+    private discardAfterFailure(object: T, error: unknown): never {
+        try {
+            this.discard(object);
+        } catch (disposeError: unknown) {
+            throw new AggregateError([error, disposeError], '对象池生命周期回调与销毁均失败');
+        }
+        throw error;
     }
 
     private create(): T {

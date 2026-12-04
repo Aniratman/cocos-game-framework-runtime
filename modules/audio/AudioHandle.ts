@@ -8,7 +8,9 @@ export class AudioHandle implements Disposable {
     public constructor(
         private readonly playback: AudioPlayback,
         private readonly release: () => void,
-    ) {}
+    ) {
+        void playback.finished?.then(() => this.close(false));
+    }
 
     public setVolume(volume: number): void {
         if (!this.disposed) {
@@ -17,12 +19,21 @@ export class AudioHandle implements Disposable {
     }
 
     public dispose(): void {
+        this.close(true);
+    }
+
+    private close(stop: boolean): void {
         if (this.disposed) {
             return;
         }
 
         this.disposed = true;
-        this.playback.stop();
-        this.release();
+        try {
+            if (stop) {
+                this.playback.stop();
+            }
+        } finally {
+            this.release();
+        }
     }
 }

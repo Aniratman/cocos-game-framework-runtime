@@ -21,12 +21,23 @@ export class GuideService {
         this.runner = new GuideStepRunner(options.steps, options.presenter);
     }
 
-    public async start(_guideId: string): Promise<void> {
-        await this.releaseBlock();
+    public async start(): Promise<void> {
+        this.releaseBlock();
         this.active = true;
         this.completed = false;
-        this.syncInputBlock();
-        await this.runner.start();
+        const startup = this.runner.start();
+        if (this.runner.completed) {
+            this.complete();
+        } else {
+            this.syncInputBlock();
+        }
+        try {
+            await startup;
+        } catch (error: unknown) {
+            this.active = false;
+            this.releaseBlock();
+            throw error;
+        }
     }
 
     public async advance(stepId: string): Promise<boolean> {
@@ -53,7 +64,7 @@ export class GuideService {
     }
 
     public async replay(): Promise<void> {
-        await this.start('replay');
+        await this.start();
     }
 
     public isGameplayBlocked(): boolean {
@@ -69,18 +80,17 @@ export class GuideService {
     }
 
     public async dispose(): Promise<void> {
-        await this.releaseBlock();
+        this.releaseBlock();
         this.active = false;
     }
 
     private complete(): void {
         this.active = false;
         this.completed = true;
-        this.blockToken?.dispose();
-        this.blockToken = null;
+        this.releaseBlock();
     }
 
-    private async releaseBlock(): Promise<void> {
+    private releaseBlock(): void {
         this.blockToken?.dispose();
         this.blockToken = null;
     }

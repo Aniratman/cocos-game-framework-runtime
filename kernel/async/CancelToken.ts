@@ -1,5 +1,5 @@
-import type { Disposable } from './Disposable';
-import { DomainError } from './DomainError';
+import type { Disposable } from '../contracts/Disposable';
+import { DomainError } from '../contracts/DomainError';
 
 type CancelListener = (reason: string) => void;
 

@@ -12,6 +12,7 @@ export class AudioService {
     private readonly handles = new Set<AudioHandle>();
     private masterVolume = 1;
     private muted = false;
+    private generation = 0;
 
     public constructor(private readonly backend: AudioBackend) {}
 
@@ -34,19 +35,31 @@ export class AudioService {
             return fail(new DomainError(`音频并发超限：${cueId}`, 'audio-concurrency-exceeded'));
         }
 
+        const generation = this.generation;
         this.active.set(cueId, count + 1);
-        const result = await this.backend.play(cueId, this.muted ? 0 : this.masterVolume);
-        if (isFailure(result)) {
-            this.release(cueId);
-            return result;
-        }
+        try {
+            const result = await this.backend.play(cueId, this.muted ? 0 : this.masterVolume);
+            if (isFailure(result)) {
+                this.release(cueId);
+                return result;
+            }
+            if (generation !== this.generation) {
+                result.value.stop();
+                this.release(cueId);
+                return fail(new DomainError('Audio playback cancelled', 'audio-play-cancelled'));
+            }
 
-        const handle = new AudioHandle(result.value, () => {
-            this.handles.delete(handle);
+            const handle = new AudioHandle(result.value, () => {
+                this.handles.delete(handle);
+                this.release(cueId);
+            });
+            this.handles.add(handle);
+            return succeed(handle);
+        } catch (error: unknown) {
             this.release(cueId);
-        });
-        this.handles.add(handle);
-        return succeed(handle);
+            const message = error instanceof Error ? error.message : 'Audio playback failed';
+            return fail(new DomainError(message, 'audio-play-error'));
+        }
     }
 
     public setMasterVolume(volume: number): void {
@@ -70,6 +83,7 @@ export class AudioService {
     }
 
     public dispose(): void {
+        this.generation += 1;
         for (const handle of Array.from(this.handles)) {
             handle.dispose();
         }

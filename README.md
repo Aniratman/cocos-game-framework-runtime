@@ -16,6 +16,7 @@ Cocos Creator 3.8.x 的可复用 TypeScript 运行时、通用模块和平台适
 ```text
 framework/
 ├─ kernel/
+│  ├─ async/
 │  ├─ config/
 │  ├─ contracts/
 │  ├─ events/
@@ -39,7 +40,10 @@ framework/
 │  └─ user-asset/
 ├─ adapters/
 │  ├─ cocos/
-│  └─ wechat/
+│  └─ platform/
+│     ├─ web/
+│     ├─ wechat/
+│     └─ bytedance/
 ├─ public/
 ├─ package.json
 └─ tsconfig.json
@@ -47,16 +51,17 @@ framework/
 
 ## Kernel
 
-| 子系统       | 职责                                                                                         |
-| ------------ | -------------------------------------------------------------------------------------------- |
-| `config`     | 只读配置表、主键索引和配置仓库                                                               |
-| `contracts`  | `GameModule`、`ModuleContext`、`OperationResult`、`DomainError`、`CancelToken`、`Disposable` |
-| `events`     | 强类型事件订阅、优先级、递归保护和帧末刷新                                                   |
-| `modules`    | 模块注册、拓扑排序、启动、停止和失败回滚                                                     |
-| `pooling`    | 对象池、容量账本、活跃/空闲统计                                                              |
-| `random`     | 可复现 `SeededRandom` 和按领域派生随机流                                                     |
-| `save`       | 版本化存档信封、校验和、编解码和迁移入口                                                     |
-| `scheduling` | 固定逻辑步长、最大追赶步和 `Tickable` 调度                                                   |
+| 子系统       | 职责                                                                          |
+| ------------ | ----------------------------------------------------------------------------- |
+| `config`     | 只读配置表、主键索引和配置仓库                                                |
+| `async`      | `AsyncTaskManager`、`CancelToken`、`CancelSource`                             |
+| `contracts`  | `GameModule`、`ModuleContext`、`OperationResult`、`DomainError`、`Disposable` |
+| `events`     | 强类型事件订阅、优先级、递归保护和帧末刷新                                    |
+| `modules`    | 模块注册、拓扑排序、启动、停止和失败回滚                                      |
+| `pooling`    | 对象池、容量账本、活跃/空闲统计                                               |
+| `random`     | 可复现 `SeededRandom` 和按领域派生随机流                                      |
+| `save`       | 版本化存档信封、校验和、编解码和迁移入口                                      |
+| `scheduling` | 固定逻辑步长、最大追赶步和 `Tickable` 调度                                    |
 
 Kernel 不导入 `cc`、DOM、Node.js 或微信全局对象。
 
@@ -79,7 +84,13 @@ Kernel 不导入 `cc`、DOM、Node.js 或微信全局对象。
 
 模块通过构造函数显式接收依赖。功能模块之间只使用公共端口，不允许深层导入内部类。
 
+`GuideService` 实例管理构造时传入的一条引导流程。使用 `start()` 启动，
+使用 `replay()` 重新开始。多条引导由项目根据配置选择对应实例。
+
 ## 平台适配器
+
+通用 Creator 组件与接口桥接位于 `adapters/cocos`。平台选择和 Web、微信、抖音实现位于
+`adapters/platform`，业务代码继续使用相应的显式导入别名。
 
 ### Cocos
 
@@ -90,6 +101,10 @@ Kernel 不导入 `cc`、DOM、Node.js 或微信全局对象。
 - `CocosInputSource`
 - `CocosAudioBackend`
 - `CocosUiPresenter`
+
+`CocosBundleLoader.acquire(name)` 返回资源持有句柄。每个调用方在退出时释放自己的句柄，
+同一 Bundle 的最后一个框架持有者释放后才卸载。项目通过 `CocosInputBindings` 提供动作名、
+键位和触摸区域，再将这些绑定传给 `CocosInputSource`。
 
 ### 微信
 
@@ -130,6 +145,39 @@ import { UserAssetModule } from '@framework/user-asset';
 
 启动失败会停止已启动模块并释放已安装模块。
 
+## 异步任务取消
+
+通过 `@framework/kernel` 导入 `AsyncTaskManager`。项目组合根可以持有应用级实例，
+通过 `ModuleContext.asyncTasks` 提供给模块，并在销毁时取消应用级任务。
+场景和控制器可以各持有一个实例，在退出时取消自己管理的任务。
+`start(operation)` 返回任务句柄，`task.cancel(reason)` 取消单个任务，
+`manager.cancelAll(reason)` 取消调用时仍在运行或尚未开始的任务。取消后，
+`task.promise` 会以 `code === 'operation-cancelled'` 的 `DomainError` 拒绝。
+
+```ts
+import { AsyncTaskManager, DomainError } from '@framework/kernel';
+
+const tasks = new AsyncTaskManager();
+const task = tasks.start(async (token) => {
+    const data = await loadData();
+    token.throwIfCancelled();
+    applyData(data);
+});
+
+try {
+    await task.promise;
+} catch (error: unknown) {
+    if (!(error instanceof DomainError && error.code === 'operation-cancelled')) {
+        throw error;
+    }
+}
+```
+
+控制器退出时可调用 `tasks.cancelAll('scene-unloaded')`。支持取消的底层操作可以通过
+`token.onCancel()` 接收停止通知。只能等待回调结束的操作可以像示例一样，在写入状态前
+调用 `token.throwIfCancelled()`。取消回调的异常会从 `cancel()` 抛出。
+`cancelAll()` 会尝试取消整批任务，再以 `AggregateError` 报告回调异常。
+
 ## 事件与时间
 
 - 事件通过 `EventBus` 传递。
@@ -138,6 +186,10 @@ import { UserAssetModule } from '@framework/user-asset';
 - 业务不得在事件处理链中递归派发同名事件。
 
 ## 存档
+
+升级存档内容时，在 `SaveService` 中设置目标 `contentVersion`，并通过 `migrations` 提供逐版本转换。
+键为原版本，转换函数接收编码后的负载并返回下一版负载。读取时先升级负载，再交给当前编解码器；
+只有显式保存时才写入新版本。
 
 - 使用带格式版本、内容版本和校验和的存档信封。
 - 每个模块拥有独立存档键和快照结构。

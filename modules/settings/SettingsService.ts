@@ -28,15 +28,18 @@ export class SettingsService {
     private readonly values = new Map<string, unknown>();
     private readonly listeners = new Map<string, Set<SettingListener>>();
     private readonly changeListeners = new Set<(change: SettingsChange) => void>();
+    private pendingWrite = Promise.resolve();
 
     public constructor(
         private readonly registry: SettingsRegistry,
         private readonly persistence: SettingsPersistence,
     ) {}
 
-    public async initialize(
-        options: SettingsInitializeOptions = {},
-    ): Promise<OperationResult<void>> {
+    public initialize(options: SettingsInitializeOptions = {}): Promise<OperationResult<void>> {
+        return this.enqueue(() => this.load(options));
+    }
+
+    private async load(options: SettingsInitializeOptions = {}): Promise<OperationResult<void>> {
         const loaded = await this.persistence.load();
         if (isFailure(loaded)) {
             return loaded;
@@ -86,7 +89,11 @@ export class SettingsService {
         return (this.values.get(token.key) as T | undefined) ?? token.defaultValue;
     }
 
-    public async set<T>(token: SettingToken<T>, value: T): Promise<OperationResult<void>> {
+    public set<T>(token: SettingToken<T>, value: T): Promise<OperationResult<void>> {
+        return this.enqueue(() => this.save(token, value));
+    }
+
+    private async save<T>(token: SettingToken<T>, value: T): Promise<OperationResult<void>> {
         this.registry.get(token);
         if (!token.validate(value)) {
             return fail(
@@ -130,6 +137,17 @@ export class SettingsService {
                 this.changeListeners.delete(listener);
             },
         };
+    }
+
+    private enqueue(
+        operation: () => Promise<OperationResult<void>>,
+    ): Promise<OperationResult<void>> {
+        const next = this.pendingWrite.then(operation);
+        this.pendingWrite = next.then(
+            () => undefined,
+            () => undefined,
+        );
+        return next;
     }
 
     private toRecord(): Record<string, unknown> {

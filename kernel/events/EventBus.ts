@@ -11,15 +11,16 @@ interface ListenerRecord {
     active: boolean;
 }
 
-interface QueuedEvent {
-    readonly name: string;
+interface QueuedEvent<Name> {
+    readonly name: Name;
     readonly payload: unknown;
 }
 
 export class EventBus<Events extends EventMap> {
     private readonly listeners = new Map<keyof Events, ListenerRecord[]>();
     private readonly emitting = new Set<keyof Events>();
-    private readonly queued: QueuedEvent[] = [];
+    private readonly queued: QueuedEvent<keyof Events>[] = [];
+    private flushing = false;
     private order = 0;
 
     public on<EventName extends keyof Events>(
@@ -64,17 +65,32 @@ export class EventBus<Events extends EventMap> {
         payload: Events[EventName],
     ): void {
         this.queued.push({
-            name: String(name),
+            name,
             payload,
         });
     }
 
     public flush(): void {
-        for (const event of this.queued) {
-            this.dispatch(event.name as keyof Events, event.payload);
+        if (this.flushing || this.queued.length === 0) {
+            return;
         }
 
-        this.queued.length = 0;
+        const batchSize = this.queued.length;
+        let consumed = 0;
+        this.flushing = true;
+        try {
+            for (const event of this.queued) {
+                if (consumed === batchSize) {
+                    break;
+                }
+
+                consumed += 1;
+                this.dispatch(event.name, event.payload);
+            }
+        } finally {
+            this.queued.splice(0, consumed);
+            this.flushing = false;
+        }
     }
 
     private dispatch(name: keyof Events, payload: unknown): void {

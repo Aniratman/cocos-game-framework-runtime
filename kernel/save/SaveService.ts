@@ -14,6 +14,8 @@ export interface SaveServiceOptions<T> {
     readonly codec: SaveCodec<T>;
     readonly migrate: (value: T) => T;
     readonly contentVersion?: number;
+    /** Each key is the source version. The step produces an encoded payload for the next version. */
+    readonly migrations?: ReadonlyMap<number, (payload: string) => string>;
 }
 
 export class SaveService<T> {
@@ -22,6 +24,7 @@ export class SaveService<T> {
     private readonly codec: SaveCodec<T>;
     private readonly migrate: (value: T) => T;
     private readonly contentVersion: number;
+    private readonly migrations: NonNullable<SaveServiceOptions<T>['migrations']>;
 
     public constructor(options: SaveServiceOptions<T>) {
         this.key = options.key;
@@ -29,6 +32,10 @@ export class SaveService<T> {
         this.codec = options.codec;
         this.migrate = options.migrate;
         this.contentVersion = options.contentVersion ?? 1;
+        if (!isVersion(this.contentVersion)) {
+            throw new RangeError('存档内容版本必须是正整数');
+        }
+        this.migrations = new Map(options.migrations);
     }
 
     public async load(): Promise<OperationResult<T>> {
@@ -51,7 +58,21 @@ export class SaveService<T> {
                 return fail(new DomainError('存档校验和错误', 'save-checksum-error'));
             }
 
-            const decoded = this.codec.decode(envelope.value.payload);
+            const { contentVersion } = envelope.value;
+            if (contentVersion > this.contentVersion) {
+                return unsupportedContentVersion(contentVersion);
+            }
+
+            let payload = envelope.value.payload;
+            for (let version = contentVersion; version < this.contentVersion; version += 1) {
+                const migration = this.migrations.get(version);
+                if (migration === undefined) {
+                    return unsupportedContentVersion(version);
+                }
+                payload = migration(payload);
+            }
+
+            const decoded = this.codec.decode(payload);
             if (isFailure(decoded)) {
                 return decoded;
             }
@@ -98,8 +119,8 @@ function decodeEnvelope(raw: string): OperationResult<SaveEnvelope> {
 
         const { formatVersion, contentVersion, checksum, payload } = parsed;
         if (
-            typeof formatVersion !== 'number' ||
-            typeof contentVersion !== 'number' ||
+            !isVersion(formatVersion) ||
+            !isVersion(contentVersion) ||
             typeof checksum !== 'string' ||
             typeof payload !== 'string'
         ) {
@@ -119,6 +140,16 @@ function decodeEnvelope(raw: string): OperationResult<SaveEnvelope> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isVersion(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function unsupportedContentVersion(version: number): OperationResult<never> {
+    return fail(
+        new DomainError(`不支持的存档内容版本：${version}`, 'unsupported-save-content-version'),
+    );
 }
 
 function checksum(value: string): string {
