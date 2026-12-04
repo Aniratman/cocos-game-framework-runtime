@@ -13,6 +13,7 @@ import { WechatSafeArea } from './WechatSafeArea';
  * 注意事项：非微信环境返回 null，调用方不应把微信能力当成通用运行时前置条件。
  */
 export class WechatPlatformService {
+    public readonly kind = 'wechat' as const;
     private readonly disposables: Disposable[] = [];
 
     private constructor(
