@@ -7,6 +7,7 @@ import type { InputActionValue, InputVector } from './InputSnapshot';
 
 interface InputBlockToken extends Disposable {
     readonly reason: string;
+    readonly allowedActions: ReadonlySet<string>;
 }
 
 export class InputService {
@@ -24,9 +25,10 @@ export class InputService {
         return entry.handle;
     }
 
-    public acquireBlock(reason: string): Disposable {
+    public acquireBlock(reason: string, allowedActions: readonly string[] = []): Disposable {
         const token: InputBlockToken = {
             reason,
+            allowedActions: new Set(allowedActions),
             dispose: () => {
                 if (this.blocks.delete(token)) {
                     this.dirty = true;
@@ -52,6 +54,7 @@ export class InputService {
         return this.snapshot;
     }
 
+    /** Context-level restriction; individual actions can still be permitted by a block token. */
     public isBlocked(name: string): boolean {
         if (this.blocks.size > 0) {
             return true;
@@ -66,6 +69,19 @@ export class InputService {
             (entry: InputContextEntry) =>
                 entry.exclusive && entry.priority > target.priority && entry !== target,
         );
+    }
+
+    public isActionBlocked(name: string): boolean {
+        return this.isTopExclusiveBlocking() || this.isBlockedByTokens(name);
+    }
+
+    private isBlockedByTokens(name: string): boolean {
+        for (const block of this.blocks) {
+            if (!block.allowedActions.has(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private buildActions(): Map<string, InputActionValue> {
@@ -93,8 +109,9 @@ export class InputService {
             actions.set(name, vector);
         }
 
-        if (this.isTopExclusiveBlocking()) {
-            for (const [name, value] of actions) {
+        const exclusive = this.isTopExclusiveBlocking();
+        for (const [name, value] of actions) {
+            if (exclusive || this.isBlockedByTokens(name)) {
                 if (typeof value === 'object') {
                     actions.set(name, {
                         x: 0,

@@ -1,13 +1,13 @@
 import type { UiRoute } from './UiRoute';
 
-export class ModalStack {
-    private readonly entries: UiRoute[] = [];
+export class ModalStack<T extends Pick<UiRoute, 'key'> = UiRoute> {
+    private readonly entries: T[] = [];
 
-    public push(route: UiRoute): void {
+    public push(route: T): void {
         this.entries.push(route);
     }
 
-    public pop(): UiRoute | null {
+    public pop(): T | null {
         return this.entries.pop() ?? null;
     }
 
@@ -15,7 +15,7 @@ export class ModalStack {
         return this.entries.some((route) => route.key === key);
     }
 
-    public get top(): UiRoute | null {
+    public get top(): T | null {
         return this.entries[this.entries.length - 1] ?? null;
     }
 

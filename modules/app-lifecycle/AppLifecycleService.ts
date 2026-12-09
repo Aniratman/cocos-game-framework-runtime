@@ -5,6 +5,7 @@ import { PauseToken } from './PauseToken';
 
 export class AppLifecycleService {
     private currentState: AppLifecycleState = 'Boot';
+    private started = false;
     private readonly pauses = new Set<PauseToken>();
 
     public get state(): AppLifecycleState {
@@ -16,7 +17,8 @@ export class AppLifecycleService {
             throw new DomainError('应用已关闭，不能重新启动', 'invalid-lifecycle-transition');
         }
 
-        this.currentState = this.pauses.size > 0 ? 'Paused' : 'Running';
+        this.started = true;
+        this.refreshState();
     }
 
     public acquirePause(reason: string): PauseToken {
@@ -29,9 +31,7 @@ export class AppLifecycleService {
             this.refreshState();
         });
         this.pauses.add(token);
-        if (this.currentState !== 'Background') {
-            this.currentState = 'Paused';
-        }
+        this.refreshState();
 
         return token;
     }
@@ -53,7 +53,8 @@ export class AppLifecycleService {
             return;
         }
 
-        this.currentState = this.pauses.size > 0 ? 'Paused' : 'Running';
+        this.currentState = 'Boot';
+        this.refreshState();
     }
 
     public shutdown(): void {
@@ -66,6 +67,6 @@ export class AppLifecycleService {
             return;
         }
 
-        this.currentState = this.pauses.size > 0 ? 'Paused' : 'Running';
+        this.currentState = !this.started ? 'Boot' : this.pauses.size > 0 ? 'Paused' : 'Running';
     }
 }

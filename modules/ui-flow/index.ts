@@ -16,5 +16,5 @@ export type { LoadingError, LoadingSnapshot, LoadingState } from './LoadingServi
 export { NavigationService } from './NavigationService';
 export { NotificationService } from './NotificationService';
 export { UIFlowModule } from './UIFlowModule';
-export type { NavigationPresenter } from './NavigationPresenter';
+export type { NavigationPresenter, NavigationScreen } from './NavigationPresenter';
 export type { UiRoute } from './UiRoute';

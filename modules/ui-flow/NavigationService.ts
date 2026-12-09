@@ -4,14 +4,20 @@ import { fail, isFailure, succeed } from '../../kernel/contracts/OperationResult
 import type { OperationResult } from '../../kernel/contracts/OperationResult';
 
 import { ModalStack } from './ModalStack';
-import type { NavigationPresenter } from './NavigationPresenter';
+import type { NavigationPresenter, NavigationScreen } from './NavigationPresenter';
 import { ScreenRouter } from './ScreenRouter';
 import type { UiRoute } from './UiRoute';
 
+interface OpenScreen {
+    readonly key: string;
+    readonly screen: NavigationScreen;
+    readonly ownsInstance: boolean;
+}
+
 export class NavigationService {
     private readonly router = new ScreenRouter();
-    private readonly modals = new ModalStack();
-    private readonly screens: string[] = [];
+    private readonly modals = new ModalStack<OpenScreen>();
+    private readonly screens: OpenScreen[] = [];
 
     public constructor(
         private readonly routes: ReadonlyMap<string, UiRoute>,
@@ -48,8 +54,8 @@ export class NavigationService {
             }
 
             if (token.isCancelled) {
-                if (!alreadyOpen) {
-                    const hidden = await this.hide(route);
+                if (result.value.ownsInstance || !alreadyOpen) {
+                    const hidden = await this.hide(result.value);
                     if (isFailure(hidden)) {
                         return hidden;
                     }
@@ -57,7 +63,7 @@ export class NavigationService {
                 return fail(new DomainError('页面跳转已取消', 'ui-navigation-cancelled'));
             }
 
-            this.screens.push(key);
+            this.screens.push(result.value);
             return succeed(undefined);
         });
     }
@@ -73,13 +79,12 @@ export class NavigationService {
                 return result;
             }
 
-            const key = this.screens[this.screens.length - 1];
-            if (key === undefined || this.screens.length <= 1) {
+            const screen = this.screens[this.screens.length - 1];
+            if (screen === undefined || this.screens.length <= 1) {
                 return fail(new DomainError('页面栈不能继续返回', 'ui-back-at-root'));
             }
 
-            const route = this.routes.get(key);
-            const result = route === undefined ? succeed(undefined) : await this.hide(route);
+            const result = await this.hide(screen);
             if (!isFailure(result)) {
                 this.screens.pop();
             }
@@ -99,38 +104,51 @@ export class NavigationService {
         return this.router.enqueue(async () => {
             const result = await this.show(route, parameters);
             if (!isFailure(result)) {
-                this.modals.push(route);
+                this.modals.push(result.value);
             }
-            return result;
+            return isFailure(result) ? result : succeed(undefined);
         });
     }
 
     public getScreenStack(): readonly string[] {
-        return [...this.screens];
+        return this.screens.map(({ key }) => key);
     }
 
     private isOpen(key: string): boolean {
-        return this.screens.includes(key) || this.modals.has(key);
+        return this.screens.some((screen) => screen.key === key) || this.modals.has(key);
     }
 
     private async show(
         route: UiRoute,
         parameters: Readonly<Record<string, unknown>>,
-    ): Promise<OperationResult<void>> {
+    ): Promise<OperationResult<OpenScreen>> {
         if (!route.allowDuplicate && this.isOpen(route.key)) {
             return fail(new DomainError(`页面禁止重复打开：${route.key}`, 'duplicate-screen'));
         }
         try {
-            return await this.presenter.showScreen(route, parameters);
+            if (this.presenter.openScreen !== undefined) {
+                const opened = await this.presenter.openScreen(route, parameters);
+                return isFailure(opened)
+                    ? opened
+                    : succeed({ key: route.key, screen: opened.value, ownsInstance: true });
+            }
+            const shown = await this.presenter.showScreen(route, parameters);
+            return isFailure(shown)
+                ? shown
+                : succeed({
+                      key: route.key,
+                      screen: { close: () => this.presenter.hideScreen(route) },
+                      ownsInstance: false,
+                  });
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : '页面打开失败';
             return fail(new DomainError(message, 'ui-show-error'));
         }
     }
 
-    private async hide(route: UiRoute): Promise<OperationResult<void>> {
+    private async hide(entry: OpenScreen): Promise<OperationResult<void>> {
         try {
-            await this.presenter.hideScreen(route);
+            await entry.screen.close();
             return succeed(undefined);
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : '页面关闭失败';

@@ -1,12 +1,16 @@
 import type { RewardHandler } from './RewardHandler';
 import { RewardModule } from './RewardModule';
 import { RewardService } from './RewardService';
+import type { RewardServiceOptions } from './RewardService';
 
-export function installReward(handlers: readonly RewardHandler[]): RewardModule {
-    return new RewardModule(new RewardService(handlers));
+export function installReward(
+    handlers: readonly RewardHandler[],
+    options?: RewardServiceOptions,
+): RewardModule {
+    return new RewardModule(new RewardService(handlers, options));
 }
 
 export { RewardModule } from './RewardModule';
 export { RewardService } from './RewardService';
-export type { RewardRequest } from './RewardService';
+export type { RewardIdempotencyStore, RewardRequest, RewardServiceOptions } from './RewardService';
 export type { RewardGrant, RewardHandler, RewardReservation } from './RewardHandler';
