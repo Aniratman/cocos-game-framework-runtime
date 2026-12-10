@@ -122,6 +122,11 @@ export class NavigationService {
         route: UiRoute,
         parameters: Readonly<Record<string, unknown>>,
     ): Promise<OperationResult<OpenScreen>> {
+        if (route.allowDuplicate && this.presenter.openScreen === undefined) {
+            return fail(
+                new DomainError(`页面不支持多开：${route.key}`, 'unsupported-duplicate-screen'),
+            );
+        }
         if (!route.allowDuplicate && this.isOpen(route.key)) {
             return fail(new DomainError(`页面禁止重复打开：${route.key}`, 'duplicate-screen'));
         }

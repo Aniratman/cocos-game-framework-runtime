@@ -11,12 +11,39 @@ export interface RewardRequest {
     readonly rewards: readonly RewardGrant[];
 }
 
+export interface PersistedRewardRecord {
+    /** Absent on records written before fingerprint tracking; such records cannot be verified. */
+    readonly fingerprint?: string;
+    readonly result: OperationResult<void>;
+}
+
 export interface RewardIdempotencyStore {
+    /**
+     * Declares that execute persists requestFingerprint and verifies it on replay.
+     * Without this declaration the service cannot trust a replayed result: it only
+     * accepts executions observed by the current instance and fails closed otherwise.
+     */
+    readonly supportsRequestFingerprint?: boolean;
     /** Commit effects and key together, or recover uncertain attempts without repeating them. */
     execute(
         key: string,
         grant: () => Promise<OperationResult<void>>,
+        requestFingerprint?: string,
     ): Promise<OperationResult<void>>;
+}
+
+/**
+ * Resolves a record read from persistence against the incoming request.
+ * Legacy records without a fingerprint fail closed instead of replaying silently.
+ */
+export function resolveRewardIdempotencyRecord(
+    record: PersistedRewardRecord,
+    requestFingerprint: string,
+): OperationResult<void> {
+    if (record.fingerprint === undefined) {
+        return unverifiableFailure();
+    }
+    return record.fingerprint === requestFingerprint ? record.result : conflictFailure();
 }
 
 export interface RewardServiceOptions {
@@ -29,8 +56,8 @@ export interface RewardServiceOptions {
 export class RewardService {
     private readonly handlers: RewardHandlerRegistry;
     private readonly resolver = new RewardResolver();
-    private readonly settled = new Map<string, OperationResult<void>>();
-    private readonly inFlight = new Map<string, Promise<OperationResult<void>>>();
+    private readonly settled = new Map<string, SettledReward>();
+    private readonly inFlight = new Map<string, PendingReward>();
 
     public constructor(
         handlers: readonly RewardHandler[],
@@ -53,13 +80,14 @@ export class RewardService {
         }
 
         const previous = this.settled.get(idempotencyKey);
+        const fingerprint = fingerprintRewards(rewards);
         if (previous !== undefined) {
-            return previous;
+            return previous.fingerprint === fingerprint ? previous.result : conflictFailure();
         }
 
         const pending = this.inFlight.get(idempotencyKey);
         if (pending !== undefined) {
-            return pending;
+            return pending.fingerprint === fingerprint ? pending.promise : conflictFailure();
         }
 
         const store = this.options.idempotencyStore;
@@ -78,20 +106,64 @@ export class RewardService {
             };
         }
         const transaction = new RewardTransaction(this.resolver.resolve(rewards), this.handlers);
-        const grant = Promise.resolve().then(() =>
+        let executed = false;
+        const execution = Promise.resolve().then(() =>
             store === undefined
                 ? transaction.commit()
-                : store.execute(idempotencyKey, () => transaction.commit()),
+                : store.execute(
+                      idempotencyKey,
+                      async () => {
+                          executed = true;
+                          return transaction.commit();
+                      },
+                      fingerprint,
+                  ),
         );
-        this.inFlight.set(idempotencyKey, grant);
-        try {
-            const result = await grant;
-            if (store === undefined && (result.ok || result.error instanceof RewardCleanupError)) {
-                this.settled.set(idempotencyKey, result);
+        const grant = execution.then((result): OperationResult<void> => {
+            if (store !== undefined && store.supportsRequestFingerprint !== true && !executed) {
+                return unverifiableFailure();
+            }
+            if (result.ok || result.error instanceof RewardCleanupError) {
+                this.settled.set(idempotencyKey, { fingerprint, result });
             }
             return result;
+        });
+        this.inFlight.set(idempotencyKey, { fingerprint, promise: grant });
+        try {
+            return await grant;
         } finally {
             this.inFlight.delete(idempotencyKey);
         }
     }
+}
+
+interface SettledReward {
+    readonly fingerprint: string;
+    readonly result: OperationResult<void>;
+}
+
+interface PendingReward {
+    readonly fingerprint: string;
+    readonly promise: Promise<OperationResult<void>>;
+}
+
+function fingerprintRewards(rewards: readonly RewardGrant[]): string {
+    return JSON.stringify(rewards.map(({ kind, amount, id }) => [kind, amount, id ?? null]));
+}
+
+function conflictFailure(): OperationResult<never> {
+    return {
+        ok: false,
+        error: new DomainError('奖励幂等键已被不同请求使用', 'reward-idempotency-conflict'),
+    };
+}
+
+function unverifiableFailure(): OperationResult<never> {
+    return {
+        ok: false,
+        error: new DomainError(
+            '奖励幂等记录缺少请求指纹，无法确认重试请求一致',
+            'reward-idempotency-unverifiable',
+        ),
+    };
 }

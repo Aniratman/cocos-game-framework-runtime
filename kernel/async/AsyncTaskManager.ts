@@ -8,12 +8,20 @@ export interface AsyncTask<T> {
     cancel(reason?: string): void;
 }
 
+export interface AsyncTaskOptions<T> {
+    /** Receives a result that resolves after cancellation so the caller can release it. */
+    readonly onLateResult?: (value: T) => void;
+}
+
 type CancelTask = (reason: string) => void;
 
 export class AsyncTaskManager {
     private readonly pending = new Set<CancelTask>();
 
-    public start<T>(operation: (token: CancelToken) => PromiseLike<T>): AsyncTask<T> {
+    public start<T>(
+        operation: (token: CancelToken) => PromiseLike<T>,
+        options: AsyncTaskOptions<T> = {},
+    ): AsyncTask<T> {
         const source = new CancelSource();
         const cancel = (reason = 'cancelled'): void => {
             if (this.pending.has(cancel)) {
@@ -42,6 +50,14 @@ export class AsyncTaskManager {
                     (value) => {
                         if (finish()) {
                             resolve(value);
+                            return;
+                        }
+                        if (options.onLateResult !== undefined) {
+                            try {
+                                options.onLateResult(value);
+                            } catch {
+                                // Cleanup failures must not surface through a cancelled task.
+                            }
                         }
                     },
                     (error: unknown) => {

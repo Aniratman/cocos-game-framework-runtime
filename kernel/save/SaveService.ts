@@ -8,6 +8,8 @@ import type { SaveStorage } from './SaveStorage';
 
 const CURRENT_FORMAT_VERSION = 1;
 
+const keyQueues = new WeakMap<SaveStorage, Map<string, Promise<void>>>();
+
 export interface SaveServiceOptions<T> {
     readonly key: string;
     readonly storage: SaveStorage;
@@ -38,7 +40,11 @@ export class SaveService<T> {
         this.migrations = new Map(options.migrations);
     }
 
-    public async load(): Promise<OperationResult<T>> {
+    public load(): Promise<OperationResult<T>> {
+        return this.runOrdered(() => this.readCurrent());
+    }
+
+    private async readCurrent(): Promise<OperationResult<T>> {
         try {
             const raw = await this.storage.read(this.key);
             if (raw === null) {
@@ -83,7 +89,11 @@ export class SaveService<T> {
         }
     }
 
-    public async save(value: T): Promise<OperationResult<void>> {
+    public save(value: T): Promise<OperationResult<void>> {
+        return this.runOrdered(() => this.writeCurrent(value));
+    }
+
+    private async writeCurrent(value: T): Promise<OperationResult<void>> {
         try {
             const payload = this.codec.encode(value);
             const envelope: SaveEnvelope = {
@@ -100,13 +110,46 @@ export class SaveService<T> {
         }
     }
 
-    public async remove(): Promise<OperationResult<void>> {
+    public remove(): Promise<OperationResult<void>> {
+        return this.runOrdered(() => this.removeCurrent());
+    }
+
+    private async removeCurrent(): Promise<OperationResult<void>> {
         try {
             await this.storage.remove(this.key);
             return succeed(undefined);
         } catch (error: unknown) {
             return failureFrom(error, 'save-remove-error');
         }
+    }
+
+    /** Serializes reads, writes and removals per storage instance and key in call order. */
+    private runOrdered<R>(operation: () => Promise<R>): Promise<R> {
+        const queue = this.getQueue();
+        const key = this.key;
+        const previous = queue.get(key) ?? Promise.resolve();
+        const run = previous.then(operation, operation);
+        const tail = run.then(
+            () => undefined,
+            () => undefined,
+        );
+        queue.set(key, tail);
+        void tail.then(() => {
+            if (queue.get(key) === tail) {
+                queue.delete(key);
+            }
+        });
+        return run;
+    }
+
+    private getQueue(): Map<string, Promise<void>> {
+        const existing = keyQueues.get(this.storage);
+        if (existing !== undefined) {
+            return existing;
+        }
+        const created = new Map<string, Promise<void>>();
+        keyQueues.set(this.storage, created);
+        return created;
     }
 }
 

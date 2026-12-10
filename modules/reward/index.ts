@@ -11,6 +11,11 @@ export function installReward(
 }
 
 export { RewardModule } from './RewardModule';
-export { RewardService } from './RewardService';
-export type { RewardIdempotencyStore, RewardRequest, RewardServiceOptions } from './RewardService';
+export { RewardService, resolveRewardIdempotencyRecord } from './RewardService';
+export type {
+    PersistedRewardRecord,
+    RewardIdempotencyStore,
+    RewardRequest,
+    RewardServiceOptions,
+} from './RewardService';
 export type { RewardGrant, RewardHandler, RewardReservation } from './RewardHandler';
