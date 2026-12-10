@@ -1,4 +1,6 @@
 export { CocosAudioBackend } from './CocosAudioBackend';
+export { CocosAssetScope } from './CocosAssetScope';
+export type { AssetConstructor, AssetHandle } from './CocosAssetScope';
 export { CocosBundleLoader } from './CocosBundleLoader';
 export type { CocosBundleLease } from './CocosBundleLoader';
 export { CocosInputSource } from './CocosInputSource';

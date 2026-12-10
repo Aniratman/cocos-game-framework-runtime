@@ -3,7 +3,9 @@ import { DomainError, fail, succeed } from '@framework/kernel';
 import type { OperationResult } from '@framework/kernel';
 import { AudioClip, AudioSource, Node } from 'cc';
 
-import type { CocosBundleLease, CocosBundleLoader } from './CocosBundleLoader';
+import { CocosAssetScope } from './CocosAssetScope';
+import type { AssetHandle } from './CocosAssetScope';
+import type { CocosBundleLoader } from './CocosBundleLoader';
 
 interface AudioSlot {
     readonly node: Node;
@@ -15,23 +17,28 @@ interface AudioSlot {
 /**
  * 基于固定 AudioSource 池的音频后端。
  *
- * 调用示例：`new CocosAudioBackend(rootNode, bundles, 'common', 'audio/game')`。
+ * 调用示例：`new CocosAudioBackend(rootNode, bundleLoader, 'common', 'audio/game')`。
  * 性能说明：AudioSource 在构造时一次性创建，播放时只复用槽位并缓存 AudioClip。
  */
 export class CocosAudioBackend implements AudioBackend {
     private readonly slots: AudioSlot[] = [];
-    private readonly clipCache = new Map<string, { clip: AudioClip; lease: CocosBundleLease }>();
-    private readonly pendingClips = new Map<string, Promise<OperationResult<AudioClip>>>();
+    private readonly assetScope: CocosAssetScope;
+    private readonly clipCache = new Map<string, AssetHandle<AudioClip>>();
+    private readonly pendingClips = new Map<
+        string,
+        Promise<OperationResult<AssetHandle<AudioClip>>>
+    >();
     private disposed = false;
     private paused = false;
 
     public constructor(
         parent: Node,
-        private readonly bundles: CocosBundleLoader,
+        bundleLoader: CocosBundleLoader,
         private readonly bundleName: string,
         private readonly resourceRoot: string,
         capacity = 8,
     ) {
+        this.assetScope = new CocosAssetScope(bundleLoader);
         for (let index = 0; index < capacity; index += 1) {
             const node = new Node(`AudioSource-${index}`);
             parent.addChild(node);
@@ -59,13 +66,19 @@ export class CocosAudioBackend implements AudioBackend {
 
         const generation = Symbol();
         slot.generation = generation;
-        const clipResult = await this.loadClip(cueId);
+        let clipResult: OperationResult<AssetHandle<AudioClip>>;
+        try {
+            clipResult = await this.loadClip(cueId);
+        } catch (error: unknown) {
+            this.releaseSlot(slot, generation);
+            throw error;
+        }
         if (this.disposed) {
+            this.releaseSlot(slot, generation);
             return this.disposedFailure();
         }
         if (!clipResult.ok) {
-            slot.generation = null;
-            slot.stopPlayback = null;
+            this.releaseSlot(slot, generation);
             return clipResult;
         }
 
@@ -86,13 +99,20 @@ export class CocosAudioBackend implements AudioBackend {
             resolveFinished?.();
         };
         const onEnded = (): void => finish(false);
-        slot.stopPlayback = () => finish(true);
-        slot.node.once(AudioSource.EventType.ENDED, onEnded);
-        slot.source.clip = clipResult.value;
-        slot.source.loop = false;
-        slot.source.volume = volume;
-        if (!this.paused) {
-            slot.source.play();
+        try {
+            slot.stopPlayback = () => finish(true);
+            slot.node.once(AudioSource.EventType.ENDED, onEnded);
+            slot.source.clip = clipResult.value.asset;
+            slot.source.loop = false;
+            slot.source.volume = volume;
+            if (!this.paused) {
+                slot.source.play();
+            }
+        } catch (error: unknown) {
+            slot.node.off(AudioSource.EventType.ENDED, onEnded);
+            slot.source.clip = null;
+            this.releaseSlot(slot, generation);
+            throw error;
         }
 
         return succeed({
@@ -104,6 +124,14 @@ export class CocosAudioBackend implements AudioBackend {
                 }
             },
         });
+    }
+
+    private releaseSlot(slot: AudioSlot, generation: symbol): void {
+        if (slot.generation !== generation) {
+            return;
+        }
+        slot.generation = null;
+        slot.stopPlayback = null;
     }
 
     public pauseAll(): void {
@@ -130,10 +158,10 @@ export class CocosAudioBackend implements AudioBackend {
         }
     }
 
-    private loadClip(cueId: string): Promise<OperationResult<AudioClip>> {
+    private loadClip(cueId: string): Promise<OperationResult<AssetHandle<AudioClip>>> {
         const cached = this.clipCache.get(cueId);
         if (cached !== undefined) {
-            return Promise.resolve(succeed(cached.clip));
+            return Promise.resolve(succeed(cached));
         }
         const pending = this.pendingClips.get(cueId);
         if (pending !== undefined) {
@@ -145,37 +173,22 @@ export class CocosAudioBackend implements AudioBackend {
         return loading;
     }
 
-    private async acquireClip(cueId: string): Promise<OperationResult<AudioClip>> {
-        const acquired = await this.bundles.acquire(this.bundleName);
-        if (!acquired.ok) {
-            return acquired;
+    private async acquireClip(cueId: string): Promise<OperationResult<AssetHandle<AudioClip>>> {
+        const path = this.resourceRoot.length === 0 ? cueId : this.resourceRoot + '/' + cueId;
+        const loaded = await this.assetScope.acquire(this.bundleName, path, AudioClip);
+        if (this.disposed) {
+            if (loaded.ok) {
+                loaded.value.dispose();
+            }
+            return this.disposedFailure();
         }
-        const lease = acquired.value;
-        let retained = false;
-        try {
-            if (this.disposed) {
-                return this.disposedFailure();
-            }
-            const path = this.resourceRoot.length === 0 ? cueId : this.resourceRoot + '/' + cueId;
-            const result = await this.bundles.loadAsset(lease.bundle, path, AudioClip);
-            if (this.disposed) {
-                return this.disposedFailure();
-            }
-            if (!result.ok) {
-                const error = new DomainError(result.error.message, 'audio-clip-load-error');
-                error.cause = result.error;
-                return fail(error);
-            }
-            const clip = result.value;
-            clip.addRef();
-            this.clipCache.set(cueId, { clip, lease });
-            retained = true;
-            return succeed(clip);
-        } finally {
-            if (!retained) {
-                lease.dispose();
-            }
+        if (!loaded.ok) {
+            const error = new DomainError(loaded.error.message, 'audio-clip-load-error');
+            error.cause = loaded.error;
+            return fail(error);
         }
+        this.clipCache.set(cueId, loaded.value);
+        return succeed(loaded.value);
     }
 
     public dispose(): void {
@@ -188,10 +201,7 @@ export class CocosAudioBackend implements AudioBackend {
             slot.node.destroy();
         }
         this.slots.length = 0;
-        for (const { clip, lease } of this.clipCache.values()) {
-            clip.decRef();
-            lease.dispose();
-        }
+        this.assetScope.dispose();
         this.clipCache.clear();
         this.pendingClips.clear();
     }

@@ -27,9 +27,12 @@ interface PendingBundle {
 
 const ownerships = new WeakMap<AssetManager.Bundle, BundleOwnership>();
 const pendingLoads = new Map<string, PendingBundle>();
-type AssetType<T extends Asset> = new () => T;
+type AssetConstructor<T extends Asset> = new () => T;
 type PendingAssetPaths = Map<string, Promise<OperationResult<Asset>>>;
-const pendingAssets = new WeakMap<AssetManager.Bundle, Map<AssetType<Asset>, PendingAssetPaths>>();
+const pendingAssets = new WeakMap<
+    AssetManager.Bundle,
+    Map<AssetConstructor<Asset>, PendingAssetPaths>
+>();
 
 function matchesSource(left: BundleSource, right: BundleSource): boolean {
     return left.name === right.name && left.version === right.version;
@@ -47,15 +50,14 @@ function sourceConflict(source: BundleSource): Promise<OperationResult<never>> {
 }
 
 export class CocosBundleLoader {
-    private readonly references = new Map<string, CocosBundleLease[]>();
-
     /** The caller must hold a bundle lease until the asset is no longer in use. */
     public loadAsset<T extends Asset>(
         bundle: AssetManager.Bundle,
         assetPath: string,
-        type: AssetType<T>,
+        type: AssetConstructor<T>,
     ): Promise<OperationResult<T>> {
-        const types = pendingAssets.get(bundle) ?? new Map<AssetType<Asset>, PendingAssetPaths>();
+        const types =
+            pendingAssets.get(bundle) ?? new Map<AssetConstructor<Asset>, PendingAssetPaths>();
         pendingAssets.set(bundle, types);
         const paths = types.get(type) ?? new Map<string, Promise<OperationResult<Asset>>>();
         types.set(type, paths);
@@ -123,33 +125,6 @@ export class CocosBundleLoader {
         }
 
         return loadSharedBundle(source, bundleName);
-    }
-
-    public async load(name: string): Promise<OperationResult<AssetManager.Bundle>> {
-        const acquired = await this.acquire(name);
-        if (!acquired.ok) {
-            return acquired;
-        }
-
-        const leases = this.references.get(name) ?? [];
-        leases.push(acquired.value);
-        this.references.set(name, leases);
-        return succeed(acquired.value.bundle);
-    }
-
-    public release(name: string, force = false): void {
-        const leases = this.references.get(name);
-        if (leases === undefined) {
-            return;
-        }
-
-        const released = leases.splice(force ? 0 : -1);
-        if (leases.length === 0) {
-            this.references.delete(name);
-        }
-        for (const lease of released) {
-            lease.dispose();
-        }
     }
 }
 

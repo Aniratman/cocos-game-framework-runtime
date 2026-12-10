@@ -95,6 +95,7 @@ Kernel 不导入 `cc`、DOM、Node.js 或微信全局对象。
 ### Cocos
 
 - `CocosBundleLoader`
+- `CocosAssetScope`
 - `CocosNodePool`
 - `CocosSaveStorage`
 - `CocosSettingsPersistence`
@@ -102,7 +103,12 @@ Kernel 不导入 `cc`、DOM、Node.js 或微信全局对象。
 - `CocosAudioBackend`
 - `CocosUiPresenter`
 
-`CocosBundleLoader.acquire(name)` 返回资源持有句柄。每个调用方在退出时释放自己的句柄，
+`CocosAssetScope` 是资源作用域：`acquire(bundleName, assetPath, Type)` 返回 `AssetHandle`，
+句柄同时持有 Asset 引用和 Bundle 租约。同一路径同一类型的并发加载只执行一次，
+最后一个句柄 `dispose()` 时归还资源。新代码优先使用句柄，`CocosBundleLoader.loadAsset`
+仍保留为低层接口。
+
+`CocosBundleLoader.acquire(name)` 返回 Bundle 租约。每个调用方在退出时释放自己的句柄，
 同一 Bundle 的最后一个框架持有者释放后才卸载。项目通过 `CocosInputBindings` 提供动作名、
 键位和触摸区域，再将这些绑定传给 `CocosInputSource`。
 

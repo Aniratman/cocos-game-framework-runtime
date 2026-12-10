@@ -4,7 +4,9 @@ import type { NavigationPresenter, NavigationScreen, UiRoute } from '@framework/
 import { instantiate, Prefab } from 'cc';
 import type { Node } from 'cc';
 
-import type { CocosBundleLease, CocosBundleLoader } from './CocosBundleLoader';
+import { CocosAssetScope } from './CocosAssetScope';
+import type { AssetHandle } from './CocosAssetScope';
+import type { CocosBundleLoader } from './CocosBundleLoader';
 
 export type UiScreenInitializer = (
     route: UiRoute,
@@ -14,7 +16,7 @@ export type UiScreenInitializer = (
 
 interface CachedScreen {
     readonly node: Node;
-    readonly lease: CocosBundleLease;
+    readonly handle: AssetHandle<Prefab>;
 }
 
 /**
@@ -26,13 +28,16 @@ interface CachedScreen {
 export class CocosUiPresenter implements NavigationPresenter {
     private readonly instances = new Set<CachedScreen>();
     private readonly screens = new Map<string, CachedScreen>();
+    private readonly assetScope: CocosAssetScope;
     private screenInitializer: UiScreenInitializer | null = null;
     private generation = 0;
 
     public constructor(
         private readonly layer: Node,
-        private readonly bundles: CocosBundleLoader,
-    ) {}
+        bundleLoader: CocosBundleLoader,
+    ) {
+        this.assetScope = new CocosAssetScope(bundleLoader);
+    }
 
     public setScreenInitializer(initializer: UiScreenInitializer | null): void {
         this.screenInitializer = initializer;
@@ -76,24 +81,17 @@ export class CocosUiPresenter implements NavigationPresenter {
         }
 
         const generation = this.generation;
-        const bundleResult = await this.bundles.acquire(route.bundle);
-        if (!bundleResult.ok) {
-            return bundleResult;
-        }
-
-        const lease = bundleResult.value;
+        const loaded = await this.assetScope.acquire(route.bundle, route.prefab, Prefab);
         let node: Node | undefined;
+        let handle: AssetHandle<Prefab> | undefined;
         let retained = false;
         try {
-            if (generation !== this.generation) {
-                return this.cancelledScreen();
-            }
-            const prefabResult = await this.bundles.loadAsset(lease.bundle, route.prefab, Prefab);
-            if (!prefabResult.ok) {
-                const error = new DomainError(prefabResult.error.message, 'ui-prefab-load-error');
-                error.cause = prefabResult.error;
+            if (!loaded.ok) {
+                const error = new DomainError(loaded.error.message, 'ui-prefab-load-error');
+                error.cause = loaded.error;
                 return fail(error);
             }
+            handle = loaded.value;
             if (generation !== this.generation) {
                 return this.cancelledScreen();
             }
@@ -103,14 +101,17 @@ export class CocosUiPresenter implements NavigationPresenter {
                 return succeed(loadedScreen);
             }
 
-            node = instantiate(prefabResult.value);
+            node = instantiate(handle.asset);
             node.active = true;
             this.screenInitializer?.(route, node, parameters);
+            if (generation !== this.generation) {
+                return this.cancelledScreen();
+            }
             this.layer.addChild(node);
             if (generation !== this.generation) {
                 return this.cancelledScreen();
             }
-            const screen = { node, lease };
+            const screen = { node, handle };
             this.instances.add(screen);
             if (cache) {
                 this.screens.set(route.key, screen);
@@ -123,7 +124,7 @@ export class CocosUiPresenter implements NavigationPresenter {
                     node.active = false;
                     node.destroy();
                 }
-                lease.dispose();
+                handle?.dispose();
             }
         }
     }
@@ -142,13 +143,14 @@ export class CocosUiPresenter implements NavigationPresenter {
         for (const screen of this.instances) {
             this.release(screen);
         }
+        this.assetScope.dispose();
     }
 
     private release(screen: CachedScreen): void {
         if (this.instances.delete(screen)) {
             screen.node.active = false;
             screen.node.destroy();
-            screen.lease.dispose();
+            screen.handle.dispose();
         }
     }
 
